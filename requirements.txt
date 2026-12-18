@@ -15,4 +15,4 @@ projectaria-tools
 mapbox-earcut
 shapely
 moderngl
-moge @ git+https://github.com/microsoft/MoGe.git
+moge @ git+https://github.com/microsoft/MoGe.git@07444410f1e33f402353b99d6ccd26bd31e469e8
