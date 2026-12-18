@@ -45,6 +45,8 @@ class ScanNet(BaseDataset):
         'info_dir': 'scannetpp_polylayout_training/',
         'read_info_files': False,
 
+        'pose_file': None,
+
         'train_num_per_scene': None,
         'val_num_per_scene': None,
         'test_num_per_scene': None,
@@ -124,6 +126,10 @@ class _Dataset(torch.utils.data.Dataset):
 
         self.renderer_cache = {}
 
+        if conf.pose_file:
+            with open(conf.pose_file) as f:
+                self.camera_poses = json.load(f)
+
     def read_transform_files(self, scenes):
         self.transforms = {}
         self.frames = {}
@@ -176,7 +182,7 @@ class _Dataset(torch.utils.data.Dataset):
             self.renderer_cache[worker_id] = EdgeRenderer(width, height)
         return self.renderer_cache[worker_id]
 
-    def _read_view(self, scene, image_name, layout_gt, seed):
+    def _read_view(self, scene, image_name, layout_gt, seed, T=None):
         image_dir = self.root / self.conf.image_subpath.format(scene)
         image_path = image_dir / image_name
 
@@ -187,9 +193,10 @@ class _Dataset(torch.utils.data.Dataset):
             dict(model='PINHOLE', width=width, height=height, params=params)
         )
 
-        frame = self.frames[scene][image_name]
-        R, t = nerfstudio_to_colmap(np.array(frame['transform_matrix']))
-        T = Pose.from_Rt(R, t)
+        if T is None:
+            frame = self.frames[scene][image_name]
+            R, t = nerfstudio_to_colmap(np.array(frame['transform_matrix']))
+            T = Pose.from_Rt(R, t)
 
         if self.conf.read_info_files:
             idx = self.name2idx[scene][image_name]
@@ -233,7 +240,7 @@ class _Dataset(torch.utils.data.Dataset):
 
         return data
 
-    def _read_room(self, scene: str, room: Optional[str], image_list: List[str], seed: int):
+    def _read_room(self, scene: str, room: Optional[str], image_list: List[str], seed: int, room_idx: int):
         layout = self.layouts[scene]
         if room is not None:
             layout = layout[room]
@@ -248,8 +255,13 @@ class _Dataset(torch.utils.data.Dataset):
             layout_gt = None
 
         data = []
-        for name in image_list[:self.conf.num_views]:
-            data.append(self._read_view(scene.split(':')[0], name, layout_gt, seed))
+        for view_idx, name in enumerate(image_list[:self.conf.num_views]):
+            if self.conf.pose_file:
+                pose = self.camera_poses[room_idx][view_idx]
+                T = Pose.from_Rt(np.array(pose['R']), np.array(pose['t']))
+            else:
+                T = None
+            data.append(self._read_view(scene.split(':')[0], name, layout_gt, seed, T))
         data = collate(data)
 
         if self.split == 'multi_room':  # Ground truth is either cuboid or mesh
@@ -281,8 +293,10 @@ class _Dataset(torch.utils.data.Dataset):
 
         if self.split == 'multi_room' and not self.conf.flatten:
             data = []
+            flat_idx = sum(len(self.image_tuples[i]['images'].keys()) for i in range(idx))
             for room, image_list in image_tuple['images'].items():
-                data.append(self._read_room(scene, room, image_list, seed))
+                data.append(self._read_room(scene, room, image_list, seed, flat_idx))
+                flat_idx += 1
 
             R = R_from_cams(torch.cat([d['T_w2cam'] for d in data]), seed)
             for d in data:
@@ -293,7 +307,7 @@ class _Dataset(torch.utils.data.Dataset):
             data = collate(data)
         else:
             room = image_tuple.get('room', None)
-            data = self._read_room(scene, room, image_tuple['images'], seed)
+            data = self._read_room(scene, room, image_tuple['images'], seed, idx)
             data['layout_init'] = sample_layout(
                 self.conf, data['T_w2cam'], seed, layout_gt=data.get('layout_gt')).float()
             if self.split == 'train':  # Train on polygons, even if ground truth is cuboid

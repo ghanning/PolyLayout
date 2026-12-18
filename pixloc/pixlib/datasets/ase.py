@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import numpy as np
 import torch
@@ -59,6 +59,8 @@ def mesh_to_polygon(verts: np.ndarray) -> Polygon:
 class ASE(BaseDataset):
     default_conf = {
         'dataset_dir': 'ase/',
+
+        'pose_file': None,
 
         'num_views': 5,
         'init_layout': None,
@@ -125,10 +127,15 @@ class _Dataset(torch.utils.data.Dataset):
         if conf.flatten:
             self.image_tuples = flatten_image_tuples(self.image_tuples)
 
-    def _read_view(self, scene_dir: Path, image_name: str, trajectory: np.ndarray, seed: int):
-        traj_idx = int(image_name[8:15])  # "vignette0000043.jpg"
-        T_w2d = Pose.from_4x4mat(trajectory[traj_idx].inverse().to_matrix())
-        T_w2c = self.T_d2c @ T_w2d
+        if conf.pose_file:
+            with open(conf.pose_file) as f:
+                self.camera_poses = json.load(f)
+
+    def _read_view(self, scene_dir: Path, image_name: str, trajectory: np.ndarray, seed: int, T_w2c: Optional[Pose] = None):
+        if T_w2c is None:
+            traj_idx = int(image_name[8:15])  # "vignette0000043.jpg"
+            T_w2d = Pose.from_4x4mat(trajectory[traj_idx].inverse().to_matrix())
+            T_w2c = self.T_d2c @ T_w2d
 
         image_dir = scene_dir / 'rgb_undistorted'
         image_path = image_dir / image_name
@@ -149,12 +156,21 @@ class _Dataset(torch.utils.data.Dataset):
 
         return data
 
-    def _read_room(self, scene: str, room: str, image_list: List[str], trajectory: np.ndarray, seed: int):
+    def _read_room(self, scene: str, room: str, image_list: List[str], trajectory: np.ndarray, seed: int, room_idx: int):
         scene_dir = self.root / scene
 
         data = []
-        for image in image_list[:self.conf.num_views]:
-            data.append(self._read_view(scene_dir, image, trajectory, seed))
+        for view_idx, image in enumerate(image_list[:self.conf.num_views]):
+            if self.conf.pose_file:
+                pose = self.camera_poses[room_idx][view_idx]
+                R, t = np.array(pose['R']), np.array(pose['t'])
+                if self.conf.rotate:
+                    Rz = Rotation.from_euler('z', 90, degrees=True).as_matrix()
+                    R, t = Rz @ R, Rz @ t
+                T = Pose.from_Rt(R, t)
+            else:
+                T = None
+            data.append(self._read_view(scene_dir, image, trajectory, seed, T))
         data = collate(data)
 
         layout_gt = self.layouts[scene][room]
@@ -175,12 +191,14 @@ class _Dataset(torch.utils.data.Dataset):
 
         if self.conf.flatten:
             room = image_tuple['room']
-            data = self._read_room(scene, room, image_tuple['images'], trajectory, seed)
+            data = self._read_room(scene, room, image_tuple['images'], trajectory, seed, idx)
             data['layout_init'] = sample_layout(self.conf, data['T_w2cam'], seed).float()
         else:
             data = []
+            flat_idx = sum(len(self.image_tuples[i]['images'].keys()) for i in range(idx))
             for room, image_list in image_tuple['images'].items():
-                data.append(self._read_room(scene, room, image_list, trajectory, seed))
+                data.append(self._read_room(scene, room, image_list, trajectory, seed, flat_idx))
+                flat_idx += 1
 
             R = R_from_cams(torch.cat([d['T_w2cam'] for d in data]), seed)
             for d in data:
