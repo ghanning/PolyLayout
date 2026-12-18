@@ -4,7 +4,6 @@ import numpy as np
 from typing import Tuple
 
 
-@torch.jit.script
 def interpolate_tensor_bicubic(tensor, pts, return_gradients: bool = False):
     # According to R. Keys "Cubic convolution interpolation for digital image processing".
     # references:
@@ -54,7 +53,6 @@ def interpolate_tensor_bicubic(tensor, pts, return_gradients: bool = False):
     return interp, J_out_xy
 
 
-@torch.jit.script
 def interpolate_tensor_bilinear(tensor, pts, return_gradients: bool = False):
     if tensor.dim() == 3:
         assert pts.dim() == 2
@@ -95,7 +93,6 @@ def mask_in_image(pts, image_size: Tuple[int, int], pad: int = 1):
     return torch.all((pts >= pad) & (pts <= image_size_), -1)
 
 
-@torch.jit.script
 def interpolate_tensor(tensor, pts, mode: str = 'linear',
                        pad: int = 1, return_gradients: bool = False):
     '''Interpolate a 3D tensor at given 2D locations.

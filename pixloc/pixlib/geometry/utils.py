@@ -33,7 +33,6 @@ def from_homogeneous(points):
     return points[..., :-1] / points[..., -1:]
 
 
-@torch.jit.script
 def undistort_points(pts, dist):
     '''Undistort normalized 2D coordinates
        and check for validity of the distortion model.
@@ -69,7 +68,6 @@ def undistort_points(pts, dist):
     return undist, valid
 
 
-@torch.jit.script
 def J_undistort_points(pts, dist):
     dist = dist.unsqueeze(-2)  # add point dimension
     ndist = dist.shape[-1]
